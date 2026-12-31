@@ -303,6 +303,7 @@ class MainActivity : BaseActivity() {
         // Runtime permissions are requested by the setup wizard's permissions step on fresh
         // installs; for users who already finished onboarding we request them from checkSetupFlow().
         viewModel.register()
+        coverForAutomaticLaunch(launchSource)
         handleLaunchIntent(intent)
         setupWifiDirectInfo()
 
@@ -520,6 +521,7 @@ class MainActivity : BaseActivity() {
                         is CommManager.ConnectionState.Connected,
                         is CommManager.ConnectionState.StartingTransport -> {
                             hasAdvancedToActiveState = true
+                            showConnectCover()
                             ConnectionStageTracker.report(
                                 if (state is CommManager.ConnectionState.StartingTransport) {
                                     ConnectionStage.SECURING
@@ -549,6 +551,9 @@ class MainActivity : BaseActivity() {
                         }
                         is CommManager.ConnectionState.HandshakeComplete,
                         is CommManager.ConnectionState.TransportStarted -> {
+                            // Not on TransportStarted: it is replayed when the user comes back
+                            // to the home during a session, which must stay usable.
+                            if (state is CommManager.ConnectionState.HandshakeComplete) showConnectCover()
                             ConnectionStageTracker.report(ConnectionStage.STARTING_PROJECTION)
                             // AapProjectionActivity is launching (HandshakeComplete) or
                             // has launched (TransportStarted). Hide our overlay so we
@@ -560,12 +565,16 @@ class MainActivity : BaseActivity() {
                             }
                         }
                         is CommManager.ConnectionState.Error -> {
+                            hideConnectCover()
                             if (autoConnectInProgress) {
                                 AppLog.w("Auto-connect overlay: connection error: ${state.message}")
                                 endAutoConnect(success = false)
                             }
                         }
                         is CommManager.ConnectionState.Disconnected -> {
+                            connectCoverDismissed = false
+                            // The first Disconnected of a launch must not lift the cover.
+                            if (hasAdvancedToActiveState) hideConnectCover()
                             // Initial Disconnected on app launch is normal; only treat
                             // as failure if we previously advanced to an active state.
                             if (autoConnectInProgress && hasAdvancedToActiveState) {
@@ -577,6 +586,36 @@ class MainActivity : BaseActivity() {
                 }
             }
         }
+    }
+
+    private var connectCoverDismissed = false
+    private val connectCoverTimeout = Runnable { hideConnectCover() }
+
+    /** An automatic launch is there to connect, so the home stays hidden while it does. */
+    private fun coverForAutomaticLaunch(source: String?) {
+        if (source == null || source == "Boot-loop guard") return
+        if (App.provide(this).commManager.isConnected) return
+        connectCoverDismissed = false
+        showConnectCover()
+    }
+
+    /** Plain black over the home. Lifted by the projection, a failure, a tap or the timeout. */
+    private fun showConnectCover() {
+        if (connectCoverDismissed) return
+        val cover = findViewById<View>(R.id.connect_cover) ?: return
+        cover.setOnClickListener {
+            connectCoverDismissed = true
+            hideConnectCover()
+        }
+        cover.visibility = View.VISIBLE
+        cover.removeCallbacks(connectCoverTimeout)
+        cover.postDelayed(connectCoverTimeout, CONNECT_COVER_TIMEOUT_MS)
+    }
+
+    private fun hideConnectCover() {
+        val cover = findViewById<View>(R.id.connect_cover) ?: return
+        cover.removeCallbacks(connectCoverTimeout)
+        cover.visibility = View.GONE
     }
 
     private fun endAutoConnect(success: Boolean) {
@@ -1207,6 +1246,8 @@ class MainActivity : BaseActivity() {
     }
 
     override fun onStop() {
+        // The projection (or another app) is on top now; come back to a normal home.
+        hideConnectCover()
         super.onStop()
         // Free media resources whenever the activity is backgrounded. Covers user
         // pressing Home, AapProjectionActivity coming to front (success), and
@@ -1234,6 +1275,7 @@ class MainActivity : BaseActivity() {
             viewModel.homePressed.value = SystemClock.uptimeMillis()
         }
         applyTurnScreenOn(intent)
+        coverForAutomaticLaunch(intent.getStringExtra(EXTRA_LAUNCH_SOURCE))
         handleLaunchIntent(intent)
         if (intent.getStringExtra(EXTRA_LAUNCH_SOURCE) == LAUNCH_SOURCE_USB) beginUsbAutoConnect()
     }
@@ -1840,6 +1882,9 @@ class MainActivity : BaseActivity() {
     companion object {
         private const val permissionRequestCode = 97
         @Volatile var hasRequestedPermissionsThisSession: Boolean = false
+        /** Longest the black cover stays when no projection follows. */
+        private const val CONNECT_COVER_TIMEOUT_MS = 20_000L
+
         const val EXTRA_LAUNCH_SOURCE = "launch_source"
         const val EXTRA_TURN_SCREEN_ON = "turn_screen_on"
         const val LAUNCH_SOURCE_BLUETOOTH = "Bluetooth auto-start"
