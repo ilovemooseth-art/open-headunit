@@ -393,4 +393,14 @@
 
         </LinearLayout>
     </RelativeLayout>
+
+    <!-- Black cover while an automatic connection is on its way. Elevation keeps it above the
+         views that call bringToFront(). A tap removes it. -->
+    <View
+        android:id="@+id/connect_cover"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/black"
+        android:elevation="100dp"
+        android:visibility="gone" />
 </FrameLayout>
